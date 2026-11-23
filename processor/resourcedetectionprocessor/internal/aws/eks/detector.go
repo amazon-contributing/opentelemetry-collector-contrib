@@ -24,6 +24,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/open-telemetry/opentelemetry-collector-contrib/internal/k8sconfig"
+	"github.com/open-telemetry/opentelemetry-collector-contrib/internal/k8sconfig/k8sconfigtypes"
 	imdsprovider "github.com/open-telemetry/opentelemetry-collector-contrib/internal/metadataproviders/aws/ec2"
 	apiprovider "github.com/open-telemetry/opentelemetry-collector-contrib/internal/metadataproviders/aws/eks"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/processor/resourcedetectionprocessor/internal"
@@ -51,6 +52,10 @@ const (
 
 // newAPIProvider is overridden in tests to substitute the EKS API provider.
 var newAPIProvider = apiprovider.NewProvider
+
+// errInClusterClientUnavailable reports that the in-cluster Kubernetes client
+// could not be built, for example because no service account token is mounted.
+var errInClusterClientUnavailable = errors.New("in-cluster Kubernetes client unavailable")
 
 // detector for EKS
 type detector struct {
@@ -121,6 +126,9 @@ func (d *detector) initProviders(ctx context.Context) error {
 	nodeName := os.Getenv(d.cfg.NodeFromEnvVar)
 	apiProvider, err := newAPIProvider(awsConfig, nodeName, k8sconfig.FromConfigTypes(d.cfg.APIConfig))
 	if err != nil {
+		if d.cfg.APIConfig.AuthType != k8sconfigtypes.AuthTypeKubeConfig {
+			return fmt.Errorf("%w: %w", errInClusterClientUnavailable, err)
+		}
 		return err
 	}
 
@@ -143,7 +151,7 @@ func (d *detector) Detect(ctx context.Context) (resource pcommon.Resource, schem
 	// retried on the next call.
 	if os.Getenv(kubernetesServiceHostEnvVar) != "" {
 		if err := d.initProviders(ctx); err != nil {
-			if !errors.Is(err, internal.ErrNotInKubernetes) {
+			if !errors.Is(err, internal.ErrNotInKubernetes) && !errors.Is(err, errInClusterClientUnavailable) {
 				return pcommon.NewResource(), "", fmt.Errorf("failed initializing eks detector: %w", err)
 			}
 			if d.failOnMissingMetadata {
