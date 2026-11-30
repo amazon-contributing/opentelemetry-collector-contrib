@@ -88,7 +88,9 @@ type postgreSQLScraper struct {
 	// found out. The receiver warns once per cause and checks again once per top-query collection, so plan
 	// lookups resume on the first collection after the extension is created and loaded.
 	storePlansUnavailable map[string]storePlansMark
-	planLookupErrs        map[string]string
+	// planLookupErrs maps database+"\x00"+message to the last error text logged, so each distinct plan lookup failure
+	// warns once per database until the step succeeds again.
+	planLookupErrs map[string]string
 }
 
 // storePlansMark records why plans are unavailable in a database and which collection found out.
@@ -98,8 +100,8 @@ type storePlansMark struct {
 }
 
 const (
-	planLookupConnectMsg = "failed to connect to database %q for the plan lookup"
-	planLookupStatusMsg  = "failed to check whether pg_store_plans can be read in database %q"
+	planLookupClientMsg = "failed to create db client for database %q for the plan lookup"
+	planLookupStatusMsg = "failed to check whether pg_store_plans can be read in database %q"
 )
 
 type errsMux struct {
@@ -485,6 +487,7 @@ func (p *postgreSQLScraper) clearTopQueryErr() {
 	p.lastTopQueryErr = ""
 }
 
+// logPlanLookupErrOnce warns about a plan lookup failure once per database and distinct error text, not every poll.
 func (p *postgreSQLScraper) logPlanLookupErrOnce(database, msg string, err error) {
 	key := database + "\x00" + msg
 	if p.planLookupErrs[key] == err.Error() {
@@ -497,6 +500,7 @@ func (p *postgreSQLScraper) logPlanLookupErrOnce(database, msg string, err error
 	p.logger.Warn(fmt.Sprintf(msg, database), zap.String("database", database), zap.Error(err))
 }
 
+// clearPlanLookupErr resets the sticky error after the step succeeds so a later failure logs again.
 func (p *postgreSQLScraper) clearPlanLookupErr(database, msg string) {
 	delete(p.planLookupErrs, database+"\x00"+msg)
 }
@@ -699,10 +703,10 @@ func (p *postgreSQLScraper) collectTopQuery(ctx context.Context, clientFactory p
 			if !p.queryPlanStoreSkipped(database, collectionTime) {
 				dbClient, err := clientFactory.getClient(ctx, database)
 				if err != nil {
-					p.logPlanLookupErrOnce(database, planLookupConnectMsg, err)
+					p.logPlanLookupErrOnce(database, planLookupClientMsg, err)
 				}
 				if err == nil {
-					p.clearPlanLookupErr(database, planLookupConnectMsg)
+					p.clearPlanLookupErr(database, planLookupClientMsg)
 					if readable[database] || p.queryPlanStoreReady(ctx, dbClient, database, collectionTime) {
 						readable[database] = true
 						plan, err = dbClient.explainQuery(ctx, rawQuery, queryID, logger)
