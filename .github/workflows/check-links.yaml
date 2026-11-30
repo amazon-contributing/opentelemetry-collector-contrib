@@ -33,6 +33,7 @@ jobs:
         with:
           list-files: shell
           filters: |
+            # Fork-owned docs only. Add new fork-only components here.
             md:
               - 'CHANGELOG-AWS.md'
               - 'CONTRIBUTING-AWS.md'
