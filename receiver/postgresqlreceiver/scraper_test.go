@@ -3533,7 +3533,7 @@ func TestQueryPlanStoreProbeErrorKeepsMarkedDatabaseSkipped(t *testing.T) {
 			require.False(t, p.queryPlanStoreReady(t.Context(), c, "appdb", t1), "an unknown state must not start lookups")
 			require.True(t, p.queryPlanStoreSkipped("appdb", t1), "the other queries in this collection must skip")
 			require.Equal(t, storePlansMark{checkedAt: t1, status: marked}, p.storePlansUnavailable["appdb"])
-			require.Equal(t, 1, logs.FilterMessage(planLookupStatusMsg).Len())
+			require.Equal(t, 1, logs.FilterMessage(fmt.Sprintf(planLookupStatusMsg, "appdb")).Len())
 			require.Equal(t, 2, logs.FilterLevelExact(zap.WarnLevel).Len(), "a failed probe must not repeat the cause warning")
 			require.Zero(t, logs.FilterLevelExact(zap.InfoLevel).Len(), "a failed probe must not report a resume")
 
@@ -3556,7 +3556,7 @@ func TestQueryPlanStoreProbeErrorLetsUnmarkedDatabaseProceed(t *testing.T) {
 
 	require.True(t, p.queryPlanStoreReady(t.Context(), c, "appdb", time.Unix(1_700_000_000, 0)))
 	require.Empty(t, p.storePlansUnavailable)
-	require.Equal(t, 1, logs.FilterMessage(planLookupStatusMsg).Len())
+	require.Equal(t, 1, logs.FilterMessage(fmt.Sprintf(planLookupStatusMsg, "appdb")).Len())
 	require.Equal(t, 1, logs.Len())
 }
 
@@ -3838,7 +3838,7 @@ func TestCollectTopQueryChecksPlanStoreOncePerCollection(t *testing.T) {
 		_, cached := s.queryPlanCache.Get(planStoreCacheKey("appdb", id))
 		assert.False(t, cached, "no empty plan may be cached for %s while plans cannot be read", id)
 	}
-	assert.Equal(t, 1, logs.FilterMessage(planLookupStatusMsg).Len())
+	assert.Equal(t, 1, logs.FilterMessage(fmt.Sprintf(planLookupStatusMsg, "appdb")).Len())
 	assert.Equal(t, 2, warnCount(logs))
 
 	// The extension is readable: both queries get a plan, with one probe for the database.
@@ -3959,7 +3959,7 @@ func TestQueryPlanStoreStatusErrorWarnsOncePerError(t *testing.T) {
 	assert.True(t, p.queryPlanStoreReady(t.Context(), c, "appdb", now.Add(time.Minute)))
 	require.Equal(t, 1, logs.Len())
 	entry := logs.All()[0]
-	assert.Equal(t, planLookupStatusMsg, entry.Message)
+	assert.Equal(t, fmt.Sprintf(planLookupStatusMsg, "appdb"), entry.Message)
 	assert.Equal(t, "appdb", entry.ContextMap()["database"])
 	assert.Equal(t, "connection refused", entry.ContextMap()["error"])
 
@@ -3993,7 +3993,7 @@ func TestQueryPlanStoreStatusErrorOnUnavailableDatabaseWarnsOnce(t *testing.T) {
 	assert.False(t, p.queryPlanStoreReady(t.Context(), c, "appdb", now.Add(time.Minute)))
 	assert.False(t, p.queryPlanStoreReady(t.Context(), c, "appdb", now.Add(2*time.Minute)))
 	require.Equal(t, 2, logs.Len())
-	assert.Equal(t, planLookupStatusMsg, logs.All()[1].Message)
+	assert.Equal(t, fmt.Sprintf(planLookupStatusMsg, "appdb"), logs.All()[1].Message)
 }
 
 type failingDatabaseFactory struct {
@@ -4019,7 +4019,7 @@ func TestCollectTopQueryLogsConnectFailureOncePerError(t *testing.T) {
 	topQueryPlans(t, collectAgain(t, s))
 	require.Equal(t, 1, logs.Len())
 	entry := logs.All()[0]
-	assert.Equal(t, planLookupConnectMsg, entry.Message)
+	assert.Equal(t, fmt.Sprintf(planLookupConnectMsg, "appdb"), entry.Message)
 	assert.Equal(t, "appdb", entry.ContextMap()["database"])
 	assert.Zero(t, c.probes)
 	assert.Zero(t, c.explains)
@@ -4027,9 +4027,35 @@ func TestCollectTopQueryLogsConnectFailureOncePerError(t *testing.T) {
 	failing.err = nil
 	topQueryPlans(t, collectAgain(t, s))
 	assert.Equal(t, 1, c.probes)
-	assert.Equal(t, 1, logs.FilterMessage(planLookupConnectMsg).Len())
+	assert.Equal(t, 1, logs.FilterMessage(fmt.Sprintf(planLookupConnectMsg, "appdb")).Len())
 
 	failing.err = errors.New("connection refused")
 	topQueryPlans(t, collectAgain(t, s))
-	assert.Equal(t, 2, logs.FilterMessage(planLookupConnectMsg).Len())
+	assert.Equal(t, 2, logs.FilterMessage(fmt.Sprintf(planLookupConnectMsg, "appdb")).Len())
+}
+
+func TestPlanStoreMessagesNameTheDatabase(t *testing.T) {
+	for _, status := range []planStoreStatus{planStoreMissing, planStoreNotLoaded, planStoreNoPermission} {
+		t.Run(fmt.Sprintf("status %d", status), func(t *testing.T) {
+			core, logs := observer.New(zap.InfoLevel)
+			p := &postgreSQLScraper{logger: zap.New(core), storePlansUnavailable: make(map[string]storePlansMark)}
+			c := &toggleStoreClient{status: status}
+			now := time.Unix(1_700_000_000, 0)
+
+			require.False(t, p.queryPlanStoreReady(t.Context(), c, "firstdb", now))
+			require.False(t, p.queryPlanStoreReady(t.Context(), c, "seconddb", now))
+			c.status = planStoreReady
+			require.True(t, p.queryPlanStoreReady(t.Context(), c, "firstdb", now.Add(time.Minute)))
+			require.True(t, p.queryPlanStoreReady(t.Context(), c, "seconddb", now.Add(time.Minute)))
+
+			entries := logs.All()
+			require.Len(t, entries, 4)
+			assert.Contains(t, entries[0].Message, `"firstdb"`)
+			assert.Contains(t, entries[1].Message, `"seconddb"`)
+			assert.NotEqual(t, entries[0].Message, entries[1].Message)
+			assert.Contains(t, entries[2].Message, `"firstdb"`)
+			assert.Contains(t, entries[3].Message, `"seconddb"`)
+			assert.NotEqual(t, entries[2].Message, entries[3].Message)
+		})
+	}
 }

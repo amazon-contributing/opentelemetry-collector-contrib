@@ -98,8 +98,8 @@ type storePlansMark struct {
 }
 
 const (
-	planLookupConnectMsg = "failed to connect to the database for the plan lookup"
-	planLookupStatusMsg  = "failed to check whether pg_store_plans can be read"
+	planLookupConnectMsg = "failed to connect to database %q for the plan lookup"
+	planLookupStatusMsg  = "failed to check whether pg_store_plans can be read in database %q"
 )
 
 type errsMux struct {
@@ -494,7 +494,7 @@ func (p *postgreSQLScraper) logPlanLookupErrOnce(database, msg string, err error
 		p.planLookupErrs = make(map[string]string)
 	}
 	p.planLookupErrs[key] = err.Error()
-	p.logger.Warn(msg, zap.String("database", database), zap.Error(err))
+	p.logger.Warn(fmt.Sprintf(msg, database), zap.String("database", database), zap.Error(err))
 }
 
 func (p *postgreSQLScraper) clearPlanLookupErr(database, msg string) {
@@ -532,11 +532,11 @@ func (p *postgreSQLScraper) queryPlanStoreReady(ctx context.Context, dbClient cl
 			var msg string
 			switch status {
 			case planStoreNotLoaded:
-				msg = "pg_store_plans extension is created but not loaded; add it to shared_preload_libraries and restart PostgreSQL. Query plans will not be collected for this database until then, no collector restart is needed"
+				msg = fmt.Sprintf("pg_store_plans extension is created but not loaded in database %q; add it to shared_preload_libraries and restart PostgreSQL. Query plans will not be collected for this database until then, no collector restart is needed", database)
 			case planStoreNoPermission:
-				msg = "pg_store_plans extension is created but the monitoring user cannot read it; grant SELECT on pg_store_plans_info and pg_store_plans to that user. Query plans will not be collected for this database until then, no collector restart is needed"
+				msg = fmt.Sprintf("pg_store_plans extension is created but the monitoring user cannot read it in database %q; grant SELECT on pg_store_plans_info and pg_store_plans to that user. Query plans will not be collected for this database until then, no collector restart is needed", database)
 			default:
-				msg = "pg_store_plans extension not installed; query plans will not be collected for this database until it is created, no collector restart is needed"
+				msg = fmt.Sprintf("pg_store_plans extension not installed in database %q; query plans will not be collected for this database until it is created, no collector restart is needed", database)
 			}
 			p.logger.Warn(msg, zap.String("database", database))
 		}
@@ -544,7 +544,7 @@ func (p *postgreSQLScraper) queryPlanStoreReady(ctx context.Context, dbClient cl
 	}
 	if wasUnavailable {
 		delete(p.storePlansUnavailable, database)
-		p.logger.Info("pg_store_plans is now readable; resuming query plan collection",
+		p.logger.Info(fmt.Sprintf("pg_store_plans is now readable in database %q; resuming query plan collection", database),
 			zap.String("database", database))
 	}
 	return true
