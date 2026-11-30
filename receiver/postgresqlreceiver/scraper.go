@@ -596,6 +596,29 @@ func (p *postgreSQLScraper) collectTopQuery(ctx context.Context, clientFactory p
 
 	pq := make(priorityqueue.PriorityQueue[map[string]any, float64], 0)
 
+	type lookupStats struct{ fetched, unchanged, rows, lookups, cached, superuser, limit, skipped int }
+	stats := make(map[string]*lookupStats)
+	statsFor := func(db string) *lookupStats {
+		if stats[db] == nil {
+			stats[db] = &lookupStats{}
+		}
+		return stats[db]
+	}
+	defer func() {
+		for db, st := range stats {
+			logger.Debug("top query plan lookups",
+				zap.String("database", db),
+				zap.Int("fetched", st.fetched),
+				zap.Int("unchanged", st.unchanged),
+				zap.Int("rows", st.rows),
+				zap.Int("lookups", st.lookups),
+				zap.Int("cached", st.cached),
+				zap.Int("superuser", st.superuser),
+				zap.Int("explain_limit", st.limit),
+				zap.Int("store_skipped", st.skipped))
+		}
+	}()
+
 	for i, row := range rows {
 		// The template filters excluded databases server side; this guards the EXPLAIN
 		// connection below in case a row slips through, before the row touches the cache.
@@ -635,6 +658,7 @@ func (p *postgreSQLScraper) collectTopQuery(ctx context.Context, clientFactory p
 		// dropped, which would collide two different dropped roles onto one key.
 		// toplevel is not selected, so this key still doesn't distinguish it.
 		cacheKeyPrefix := database + "\x00" + userid + "\x00" + queryID.(string) + "\x00"
+		statsFor(database).fetched++
 
 		for columnName, info := range updatedOnly {
 			var valInAtts float64
@@ -662,6 +686,7 @@ func (p *postgreSQLScraper) collectTopQuery(ctx context.Context, clientFactory p
 			}
 		}
 		if row[dbAttributePrefix+totalExecTimeColumnName] == 0.0 {
+			statsFor(database).unchanged++
 			continue
 		}
 		item := priorityqueue.QueueItem[map[string]any, float64]{
@@ -694,6 +719,20 @@ func (p *postgreSQLScraper) collectTopQuery(ctx context.Context, clientFactory p
 		// EXPLAIN can fail for superuser-owned queries, which often reference objects the
 		// monitoring user cannot read. Skip the attempt; the query is still reported.
 		isSuperuser, _ := item.Value[dbAttributePrefix+"rolsuper"].(string)
+		st := statsFor(database)
+		st.rows++
+		switch {
+		case ok:
+			st.cached++
+		case isSuperuser == "true":
+			st.superuser++
+		case explained >= maxExplainEachInterval:
+			st.limit++
+		case p.queryPlanStoreSkipped(database, collectionTime):
+			st.skipped++
+		default:
+			st.lookups++
+		}
 		if !ok && isSuperuser != "true" && explained < maxExplainEachInterval {
 			// Skip the lookup for databases found unable to serve plans, for the rest of this collection; the query is still reported below without a plan.
 			if !p.queryPlanStoreSkipped(database, collectionTime) {
