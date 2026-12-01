@@ -180,13 +180,6 @@ func GetKueueMetricRelabelConfigs(clusterName string) []*relabel.Config {
 			Action: relabel.LabelDrop,
 			Regex:  relabel.MustNewRegexp("^type$"),
 		},
-		{ // add port to value of label "__address__" if it isn't already included.
-			Action:       relabel.Replace,
-			Regex:        relabel.MustNewRegexp("([^:]+)(?::\\d+)?;(\\d+)"),
-			SourceLabels: model.LabelNames{"__address__", "__meta_kubernetes_service_annotation_prometheus_io_port"},
-			Replacement:  "$1:$2",
-			TargetLabel:  "__address__",
-		},
 		{ // add cluster name as a label
 			Action:      relabel.Replace,
 			Regex:       relabel.MustNewRegexp(".*"),
