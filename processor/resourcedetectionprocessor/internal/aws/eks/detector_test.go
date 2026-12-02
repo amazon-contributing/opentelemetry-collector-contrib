@@ -6,6 +6,8 @@ package eks
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -953,4 +955,52 @@ func TestNewDetector_NonK8sHost(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, pcommon.NewResource().Attributes().AsRaw(), res.Attributes().AsRaw())
 	assert.Empty(t, schemaURL)
+}
+
+func TestDetectInClusterClientUnavailable(t *testing.T) {
+	for _, authType := range []k8sconfigtypes.AuthType{k8sconfigtypes.AuthTypeServiceAccount, k8sconfigtypes.AuthTypeNone} {
+		t.Run(string(authType), func(t *testing.T) {
+			t.Setenv(kubernetesServiceHostEnvVar, "10.96.0.1")
+			t.Setenv("KUBERNETES_SERVICE_PORT", "443")
+			clientErr := fmt.Errorf("failed to initialize provider: %w", &fs.PathError{Op: "open", Path: "/var/run/secrets/kubernetes.io/serviceaccount/token", Err: fs.ErrNotExist})
+			stubAPIProvider(t, func(aws.Config, string, k8sconfig.APIConfig) (apiprovider.Provider, error) {
+				return nil, clientErr
+			})
+			cfg := CreateDefaultConfig()
+			cfg.APIConfig.AuthType = authType
+
+			det, err := NewDetector(processortest.NewNopSettings(processortest.NopType), cfg, false)
+			require.NoError(t, err)
+			det.(*detector).utils = &mockDetectorUtils{}
+			res, schemaURL, err := det.Detect(t.Context())
+			require.NoError(t, err)
+			assert.Empty(t, schemaURL)
+			assert.Equal(t, 0, res.Attributes().Len())
+
+			det, err = NewDetector(processortest.NewNopSettings(processortest.NopType), cfg, true)
+			require.NoError(t, err)
+			det.(*detector).utils = &mockDetectorUtils{}
+			_, _, err = det.Detect(t.Context())
+			require.ErrorIs(t, err, clientErr)
+			assert.ErrorContains(t, err, "eks metadata unavailable")
+		})
+	}
+}
+
+func TestDetectInClusterClientError(t *testing.T) {
+	t.Setenv(kubernetesServiceHostEnvVar, "10.96.0.1")
+	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
+	clientErr := errors.New("burst is required to be greater than 0 when RateLimiter is not set and QPS is set to greater than 0")
+	stubAPIProvider(t, func(aws.Config, string, k8sconfig.APIConfig) (apiprovider.Provider, error) {
+		return nil, clientErr
+	})
+	cfg := CreateDefaultConfig()
+	cfg.APIConfig.AuthType = k8sconfigtypes.AuthTypeServiceAccount
+
+	det, err := NewDetector(processortest.NewNopSettings(processortest.NopType), cfg, false)
+	require.NoError(t, err)
+	det.(*detector).utils = &mockDetectorUtils{}
+	_, _, err = det.Detect(t.Context())
+	require.ErrorIs(t, err, clientErr)
+	assert.ErrorContains(t, err, "failed initializing eks detector")
 }
