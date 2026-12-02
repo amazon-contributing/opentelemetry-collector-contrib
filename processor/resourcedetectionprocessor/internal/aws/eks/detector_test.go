@@ -6,6 +6,8 @@ package eks
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -960,7 +962,7 @@ func TestDetectInClusterClientUnavailable(t *testing.T) {
 		t.Run(string(authType), func(t *testing.T) {
 			t.Setenv(kubernetesServiceHostEnvVar, "10.96.0.1")
 			t.Setenv("KUBERNETES_SERVICE_PORT", "443")
-			clientErr := errors.New("open /var/run/secrets/kubernetes.io/serviceaccount/token: no such file or directory")
+			clientErr := fmt.Errorf("failed to initialize provider: %w", &fs.PathError{Op: "open", Path: "/var/run/secrets/kubernetes.io/serviceaccount/token", Err: fs.ErrNotExist})
 			stubAPIProvider(t, func(aws.Config, string, k8sconfig.APIConfig) (apiprovider.Provider, error) {
 				return nil, clientErr
 			})
@@ -983,4 +985,22 @@ func TestDetectInClusterClientUnavailable(t *testing.T) {
 			assert.ErrorContains(t, err, "eks metadata unavailable")
 		})
 	}
+}
+
+func TestDetectInClusterClientError(t *testing.T) {
+	t.Setenv(kubernetesServiceHostEnvVar, "10.96.0.1")
+	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
+	clientErr := errors.New("burst is required to be greater than 0 when RateLimiter is not set and QPS is set to greater than 0")
+	stubAPIProvider(t, func(aws.Config, string, k8sconfig.APIConfig) (apiprovider.Provider, error) {
+		return nil, clientErr
+	})
+	cfg := CreateDefaultConfig()
+	cfg.APIConfig.AuthType = k8sconfigtypes.AuthTypeServiceAccount
+
+	det, err := NewDetector(processortest.NewNopSettings(processortest.NopType), cfg, false)
+	require.NoError(t, err)
+	det.(*detector).utils = &mockDetectorUtils{}
+	_, _, err = det.Detect(t.Context())
+	require.ErrorIs(t, err, clientErr)
+	assert.ErrorContains(t, err, "failed initializing eks detector")
 }

@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"sync"
@@ -126,7 +127,7 @@ func (d *detector) initProviders(ctx context.Context) error {
 	nodeName := os.Getenv(d.cfg.NodeFromEnvVar)
 	apiProvider, err := newAPIProvider(awsConfig, nodeName, k8sconfig.FromConfigTypes(d.cfg.APIConfig))
 	if err != nil {
-		if d.cfg.APIConfig.AuthType != k8sconfigtypes.AuthTypeKubeConfig {
+		if d.cfg.APIConfig.AuthType != k8sconfigtypes.AuthTypeKubeConfig && errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("%w: %w", errInClusterClientUnavailable, err)
 		}
 		return err
