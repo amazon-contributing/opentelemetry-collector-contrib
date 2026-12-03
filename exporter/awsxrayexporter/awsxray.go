@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/amazon-contributing/opentelemetry-collector-contrib/extension/awsmiddleware"
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -39,16 +40,28 @@ const (
 // newTracesExporter creates an exporter.Traces that converts to an X-Ray PutTraceSegments
 // request and then posts the request to the configured region's X-Ray endpoint.
 func newTracesExporter(ctx context.Context, cfg *Config, set exporter.Settings, registry telemetry.Registry) (exporter.Traces, error) {
-	return newTracesExporterWithClient(ctx, cfg, set, registry, aws.Config{}, nil)
+	awsConfig, err := awsutil.GetAWSConfig(ctx, set.Logger, &cfg.AWSSessionSettings)
+	if err != nil {
+		return nil, err
+	}
+
+	client := awsxray.NewXRayClient(set.Logger, awsConfig, set.BuildInfo)
+	return newTracesExporterWithClient(ctx, cfg, set, registry, awsConfig, client)
 }
 
-func newTracesExporterWithClient(_ context.Context, cfg *Config, set exporter.Settings, registry telemetry.Registry, awsConfig aws.Config, xrayClient awsxray.XRayClient) (exporter.Traces, error) {
+func newTracesExporterWithClient(ctx context.Context, cfg *Config, set exporter.Settings, registry telemetry.Registry, awsConfig aws.Config, xrayClient awsxray.XRayClient) (exporter.Traces, error) {
 	typeLog := zap.String("type", set.ID.Type().String())
 	nameLog := zap.String("name", set.ID.String())
 	logger := set.Logger
 
+	// Fork: wrap the client so the awsmiddleware handlers resolved at Start apply to every call.
+	client := &middlewareXRayClient{XRayClient: xrayClient}
 	sender := telemetry.NewNopSender()
-
+	if cfg.TelemetryConfig.Enabled {
+		opts := telemetry.ToOptions(ctx, cfg.TelemetryConfig, awsConfig, &cfg.AWSSessionSettings)
+		opts = append(opts, telemetry.WithLogger(set.Logger))
+		sender = registry.Register(set.ID, cfg.TelemetryConfig, client, opts...)
+	}
 	return exporterhelper.NewTraces(context.Background(), set, cfg,
 		func(ctx context.Context, td ptrace.Traces) error {
 			var err error
@@ -68,7 +81,7 @@ func newTracesExporterWithClient(_ context.Context, cfg *Config, set exporter.Se
 				nextOffset := min(offset+maxSegmentsPerPut, len(documents))
 				input := &xray.PutTraceSegmentsInput{TraceSegmentDocuments: documents[offset:nextOffset]}
 				logger.Debug("request: " + fmt.Sprintf("%+v", input))
-				output, localErr := xrayClient.PutTraceSegments(ctx, input)
+				output, localErr := client.PutTraceSegments(ctx, input)
 				if localErr != nil {
 					logger.Debug("response error", zap.Error(localErr))
 					err = wrapErrorIfBadRequest(localErr) // record error
@@ -94,26 +107,9 @@ func newTracesExporterWithClient(_ context.Context, cfg *Config, set exporter.Se
 				!metadata.ExporterAwsxrayEmitV1DBConventionsFeatureGate.IsEnabled() {
 				return errors.New("feature gate exporter.awsxray.DontEmitV0DBConventions requires exporter.awsxray.EmitV1DBConventions to also be enabled")
 			}
-			if xrayClient == nil {
-				var err error
-				awsConfig, err = awsutil.GetAWSConfig(ctx, logger, &cfg.AWSSessionSettings)
-				if err != nil {
-					return err
-				}
-				// SDK v2 middleware MUST attach before NewXRayClient is called —
-				// APIOptions are snapshotted at construction.
-				if cfg.MiddlewareID != nil {
-					awsmiddleware.TryConfigure(logger, host, *cfg.MiddlewareID, awsmiddleware.SDKv2(&awsConfig))
-				}
-				xrayClient = awsxray.NewXRayClient(logger, awsConfig, set.BuildInfo)
+			if cfg.MiddlewareID != nil {
+				client.configure(logger, host, *cfg.MiddlewareID)
 			}
-
-			if cfg.TelemetryConfig.Enabled {
-				opts := telemetry.ToOptions(ctx, cfg.TelemetryConfig, awsConfig, &cfg.AWSSessionSettings)
-				opts = append(opts, telemetry.WithLogger(set.Logger))
-				sender = registry.Register(set.ID, cfg.TelemetryConfig, xrayClient, opts...)
-			}
-
 			sender.Start(ctx)
 			return nil
 		}),
@@ -123,6 +119,33 @@ func newTracesExporterWithClient(_ context.Context, cfg *Config, set exporter.Se
 			return nil
 		}),
 	)
+}
+
+// Fork: middlewareXRayClient adds the awsmiddleware handlers to every X-Ray call.
+// The handlers are only known at Start, after the client has been built.
+type middlewareXRayClient struct {
+	awsxray.XRayClient
+	optFns []func(*xray.Options)
+}
+
+func (c *middlewareXRayClient) configure(logger *zap.Logger, host component.Host, id component.ID) {
+	var cfg aws.Config
+	awsmiddleware.TryConfigure(logger, host, id, awsmiddleware.SDKv2(&cfg))
+	if len(cfg.APIOptions) == 0 {
+		return
+	}
+	apiOptions := cfg.APIOptions
+	c.optFns = []func(*xray.Options){func(o *xray.Options) {
+		o.APIOptions = append(o.APIOptions, apiOptions...)
+	}}
+}
+
+func (c *middlewareXRayClient) PutTraceSegments(ctx context.Context, params *xray.PutTraceSegmentsInput, optFns ...func(*xray.Options)) (*xray.PutTraceSegmentsOutput, error) {
+	return c.XRayClient.PutTraceSegments(ctx, params, slices.Concat(c.optFns, optFns)...)
+}
+
+func (c *middlewareXRayClient) PutTelemetryRecords(ctx context.Context, params *xray.PutTelemetryRecordsInput, optFns ...func(*xray.Options)) (*xray.PutTelemetryRecordsOutput, error) {
+	return c.XRayClient.PutTelemetryRecords(ctx, params, slices.Concat(c.optFns, optFns)...)
 }
 
 func extractResourceSpans(config component.Config, logger *zap.Logger, td ptrace.Traces) []string {

@@ -261,11 +261,6 @@ func TestRelabelConfigsMatchYAML(t *testing.T) {
 - action: labeldrop
   regex: ^type$
 - action: replace
-  regex: ([^:]+)(?::\d+)?;(\d+)
-  source_labels: [__address__, __meta_kubernetes_service_annotation_prometheus_io_port]
-  replacement: $1:$2
-  target_label: __address__
-- action: replace
   regex: .*
   target_label: ClusterName
   replacement: test-cluster

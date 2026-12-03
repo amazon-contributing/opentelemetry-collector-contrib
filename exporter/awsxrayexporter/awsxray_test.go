@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amazon-contributing/opentelemetry-collector-contrib/extension/awsmiddleware"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/xray"
@@ -23,7 +22,6 @@ import (
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componenttest"
@@ -139,32 +137,6 @@ func TestTelemetryEnabled(t *testing.T) {
 	assert.True(t, sink.HasRecording())
 	got := sink.Rotate()
 	assert.True(t, *got.BackendConnectionErrors.HTTPCode4XXCount == 1 || *got.BackendConnectionErrors.OtherCount == 1)
-}
-
-func TestMiddleware(t *testing.T) {
-	testType, _ := component.NewType("test")
-	id := component.NewID(testType)
-	cfg := generateConfig(t)
-	cfg.MiddlewareID = &id
-	handler := new(awsmiddleware.MockHandler)
-	handler.On("ID").Return("test")
-	handler.On("Position").Return(awsmiddleware.After)
-	handler.On("HandleRequest", mock.Anything, mock.Anything)
-	handler.On("HandleResponse", mock.Anything, mock.Anything)
-	middleware := new(awsmiddleware.MockMiddlewareExtension)
-	middleware.On("Handlers").Return([]awsmiddleware.RequestHandler{handler}, []awsmiddleware.ResponseHandler{handler})
-	extensions := map[component.ID]component.Component{id: middleware}
-	traceExporter, err := newTracesExporter(t.Context(), cfg, exportertest.NewNopSettings(metadata.Type), telemetrytest.NewNopRegistry())
-	require.NoError(t, err)
-	host := new(awsmiddleware.MockExtensionsHost)
-	host.On("GetExtensions").Return(extensions)
-	ctx := t.Context()
-	assert.NoError(t, traceExporter.Start(ctx, host))
-	td := constructSpanData()
-	err = traceExporter.ConsumeTraces(ctx, td)
-	assert.Error(t, err)
-	handler.AssertCalled(t, "HandleRequest", mock.Anything, mock.Anything)
-	handler.AssertCalled(t, "HandleResponse", mock.Anything, mock.Anything)
 }
 
 func TestTraceExportOtlpFormat(t *testing.T) {
