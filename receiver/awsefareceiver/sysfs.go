@@ -19,6 +19,7 @@ import (
 
 const (
 	defaultEfaPath = "/sys/class/infiniband"
+	efaDriverName  = "efa"
 )
 
 // errCounterNotAvailable is returned when a hw_counter file does not exist
@@ -93,9 +94,28 @@ func (r *sysfsReaderImpl) ListDevices() ([]string, error) {
 		if !info.IsDir() {
 			continue
 		}
+		if driver, ok := r.deviceDriver(entry.Name()); ok && driver != efaDriverName {
+			r.logger.Debug("Skipping non-EFA RDMA device",
+				zap.String("device", entry.Name()), zap.String("driver", driver))
+			continue
+		}
 		result = append(result, entry.Name())
 	}
 	return result, nil
+}
+
+// deviceDriver returns the kernel driver bound to an RDMA device, read from
+// the <device>/device/driver symlink. /sys/class/infiniband lists every RDMA
+// device on the host, not only EFA; for example p6-b200 instances also expose
+// Mellanox ConnectX-7 InfiniBand HCAs (mlx5_core). ok is false when the
+// driver cannot be determined, such as when only part of sysfs is mounted
+// into a container; callers then keep the device rather than drop it.
+func (r *sysfsReaderImpl) deviceDriver(deviceName string) (driver string, ok bool) {
+	target, err := os.Readlink(filepath.Join(r.basePath, deviceName, "device", "driver"))
+	if err != nil {
+		return "", false
+	}
+	return filepath.Base(target), true
 }
 
 func (r *sysfsReaderImpl) ListPorts(deviceName string) ([]string, error) {
@@ -120,9 +140,8 @@ func (r *sysfsReaderImpl) ListPorts(deviceName string) ([]string, error) {
 }
 
 // ReadGID reads the first GID (index 0) from port 1 of the given device.
-// Port 1 is hardcoded because EFA is a single-port device, and the GID
-// represents the device-level IPv6 link-local address (derived from the
-// underlying NIC's MAC), which is the same across all ports.
+// Port 1 is hardcoded because EFA is a single-port device. For EFA devices
+// the GID is an EUI-64 IPv6 link-local address built from the ENI's MAC.
 func (r *sysfsReaderImpl) ReadGID(deviceName string) (string, error) {
 	gidPath := filepath.Join(r.basePath, deviceName, "ports", "1", "gids", "0")
 	data, err := os.ReadFile(gidPath)
