@@ -4009,17 +4009,17 @@ func (f *failingDatabaseFactory) getClient(ctx context.Context, database string)
 	return f.countingClientFactory.getClient(ctx, database)
 }
 
-func TestCollectTopQueryLogsConnectFailureOncePerError(t *testing.T) {
+func TestCollectTopQueryLogsClientFailureOncePerError(t *testing.T) {
 	c := &planStoreFakeClient{status: planStoreMissing, rows: planStoreTopQueryRows("appdb", "q1", "q2")}
 	s, factory, logs := newPlanStoreScraper(t, c)
-	failing := &failingDatabaseFactory{countingClientFactory: factory, database: "appdb", err: errors.New("connection refused")}
+	failing := &failingDatabaseFactory{countingClientFactory: factory, database: "appdb", err: errors.New("resolve credential: secret not found")}
 	s.clientFactory = failing
 
 	topQueryPlans(t, collectAgain(t, s))
 	topQueryPlans(t, collectAgain(t, s))
 	require.Equal(t, 1, logs.Len())
 	entry := logs.All()[0]
-	assert.Equal(t, fmt.Sprintf(planLookupConnectMsg, "appdb"), entry.Message)
+	assert.Equal(t, fmt.Sprintf(planLookupClientMsg, "appdb"), entry.Message)
 	assert.Equal(t, "appdb", entry.ContextMap()["database"])
 	assert.Zero(t, c.probes)
 	assert.Zero(t, c.explains)
@@ -4027,11 +4027,11 @@ func TestCollectTopQueryLogsConnectFailureOncePerError(t *testing.T) {
 	failing.err = nil
 	topQueryPlans(t, collectAgain(t, s))
 	assert.Equal(t, 1, c.probes)
-	assert.Equal(t, 1, logs.FilterMessage(fmt.Sprintf(planLookupConnectMsg, "appdb")).Len())
+	assert.Equal(t, 1, logs.FilterMessage(fmt.Sprintf(planLookupClientMsg, "appdb")).Len())
 
-	failing.err = errors.New("connection refused")
+	failing.err = errors.New("resolve credential: secret not found")
 	topQueryPlans(t, collectAgain(t, s))
-	assert.Equal(t, 2, logs.FilterMessage(fmt.Sprintf(planLookupConnectMsg, "appdb")).Len())
+	assert.Equal(t, 2, logs.FilterMessage(fmt.Sprintf(planLookupClientMsg, "appdb")).Len())
 }
 
 func TestPlanStoreMessagesNameTheDatabase(t *testing.T) {
