@@ -4,6 +4,8 @@
 package awsefareceiver
 
 import (
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -43,6 +45,11 @@ func TestNewFactory(t *testing.T) {
 }
 
 func TestConfigValidate(t *testing.T) {
+	// filepath.IsAbs requires a volume name on Windows, so "/host" is not absolute there.
+	absHost := "/host"
+	if runtime.GOOS == "windows" {
+		absHost = `C:\host`
+	}
 	tests := []struct {
 		name     string
 		hostPath string
@@ -50,9 +57,9 @@ func TestConfigValidate(t *testing.T) {
 		wantPath string
 	}{
 		{"empty", "", "", ""},
-		{"absolute", "/host", "", "/host"},
+		{"absolute", absHost, "", absHost},
 		{"relative", "relative/path", "must be an absolute path", ""},
-		{"trailing_slash", "/host/", "", "/host/"},
+		{"trailing_slash", absHost + string(filepath.Separator), "", absHost + string(filepath.Separator)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
