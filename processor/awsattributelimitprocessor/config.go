@@ -10,8 +10,9 @@ import (
 // Config defines the configuration for the awsattributelimit processor.
 type Config struct {
 	// MaxTotalAttributes is the maximum combined count of resource attributes,
-	// scope attributes, and datapoint attributes allowed per metric datapoint.
-	// Defaults to 150, matching the aws backend hard limit.
+	// scope attributes, and datapoint attributes allowed per record (metric data
+	// point, log record, span or profile).
+	// Defaults to 150, the backend limit for metrics and profiles.
 	MaxTotalAttributes int `mapstructure:"max_total_attributes"`
 
 	// UnconditionalRemovalPrefixes is a list of resource attribute key prefixes.

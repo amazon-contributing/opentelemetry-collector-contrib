@@ -71,10 +71,14 @@ go.opentelemetry.io/collector/pdata/testdata v0.165.0 h1:lz/Qz9P/Jpx/wLGBDjyq4VS
 go.opentelemetry.io/collector/pdata/testdata v0.165.0/go.mod h1:JrWyCieu6vo258ZRs8Epqmb9maLWyWHaFcH28DNC+4o=
 go.opentelemetry.io/collector/pipeline v1.71.0 h1:wDBBwg4oxnpZgb+RtpDPgCXfIdVzKBuT16idMk/XLS4=
 go.opentelemetry.io/collector/pipeline v1.71.0/go.mod h1:4S7iD/7hGDNXg4yPi+5es5WTvwo/Uie2OoHio79xokI=
+go.opentelemetry.io/collector/pipeline/xpipeline v0.165.0 h1:XkW35yYLiKh2NcitoXZxh4+D9NYhfmEpDqsAm/4NinY=
+go.opentelemetry.io/collector/pipeline/xpipeline v0.165.0/go.mod h1:SwLzuqjdWe1IgfWQLt5ZpP0hbA7yKPLZBZFTx8w/s9A=
 go.opentelemetry.io/collector/processor v1.71.0 h1:8MLOi/iaEmzX5kwBkotW3GjF+cmIMcKSKekXLHwUF7w=
 go.opentelemetry.io/collector/processor v1.71.0/go.mod h1:RivYlKvPHz4lwWkOrMxhS7OdfJoHkKWCXH8nQiqdysI=
 go.opentelemetry.io/collector/processor/processorhelper v0.165.0 h1:CaWNIRGVrcV0aoyBAzvVVyVkIr/vDgNIOj5yFAj0nAY=
 go.opentelemetry.io/collector/processor/processorhelper v0.165.0/go.mod h1:CrvD5SDs3z9xtBXiSX38YaiLnty3d+ZyrzacKOJdHPw=
+go.opentelemetry.io/collector/processor/processorhelper/xprocessorhelper v0.165.0 h1:aiXiC/bVZyAZ64rjnjsVljl9E/ZSOrzvEdeth+e9AYY=
+go.opentelemetry.io/collector/processor/processorhelper/xprocessorhelper v0.165.0/go.mod h1:rD0t80+XBgwqsrCUVweTUpBkoBH+7QUfo5PDRAYJ0RA=
 go.opentelemetry.io/collector/processor/processortest v0.165.0 h1:2WookzWB1NyW3Y7lgzFZS8BRZh+6gCEpLfIet6kOn/c=
 go.opentelemetry.io/collector/processor/processortest v0.165.0/go.mod h1:A9G8blUwmDYCUVnjWWexgqvJRmQZrTR1sBe75zbK9l4=
 go.opentelemetry.io/collector/processor/xprocessor v0.165.0 h1:WFSTUowJmG+KZ/YU58BSIG3nNS/B7oXb7jC/co9UQ2k=

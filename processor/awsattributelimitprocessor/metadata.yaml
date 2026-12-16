@@ -4,6 +4,7 @@ status:
   class: processor
   stability:
     beta: [metrics]
+    development: [logs, traces, profiles]
   distributions: []
   codeowners:
     active: [sky333999, movence]
