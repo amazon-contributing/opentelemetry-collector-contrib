@@ -235,3 +235,32 @@ func TestListDevicesSymlinkToFile(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, devices)
 }
+
+// addRDMADevice creates a device directory under basePath whose device/driver
+// symlink points at a PCI driver directory named driver, mirroring sysfs.
+func addRDMADevice(t *testing.T, root, basePath, name, driver string) {
+	t.Helper()
+	pciDev := filepath.Join(root, "sys/devices/pci0000:00", name)
+	require.NoError(t, os.MkdirAll(pciDev, 0o755))
+	driverDir := filepath.Join(root, "sys/bus/pci/drivers", driver)
+	require.NoError(t, os.MkdirAll(driverDir, 0o755))
+	require.NoError(t, os.Symlink(driverDir, filepath.Join(pciDev, "driver")))
+	devDir := filepath.Join(basePath, name)
+	require.NoError(t, os.MkdirAll(devDir, 0o755))
+	require.NoError(t, os.Symlink(pciDev, filepath.Join(devDir, "device")))
+}
+
+func TestSysFsReaderListDevicesSkipsNonEfaDrivers(t *testing.T) {
+	root := t.TempDir()
+	basePath := filepath.Join(root, "sys/class/infiniband")
+	addRDMADevice(t, root, basePath, "rdmap79s0", "efa")
+	addRDMADevice(t, root, basePath, "rdmap80s0", "efa")
+	// p6-b200 instances also expose Mellanox ConnectX-7 InfiniBand HCAs here.
+	addRDMADevice(t, root, basePath, "ibp115s0f0", "mlx5_core")
+	// A device whose driver cannot be determined is kept.
+	require.NoError(t, os.MkdirAll(filepath.Join(basePath, "rdmap96s0"), 0o755))
+
+	devices, err := newTestReader(basePath).ListDevices()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"rdmap79s0", "rdmap80s0", "rdmap96s0"}, devices)
+}

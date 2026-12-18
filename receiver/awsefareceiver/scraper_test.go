@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/component/componenttest"
 	"go.opentelemetry.io/collector/receiver/receivertest"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/open-telemetry/opentelemetry-collector-contrib/receiver/awsefareceiver/internal/metadata"
 )
@@ -278,6 +280,31 @@ func TestScrapeENIResolutionRetryOnFailure(t *testing.T) {
 	eniID, ok = pt.Attributes().Get("aws.efa.eni.id")
 	assert.True(t, ok, "expected aws.efa.eni.id on second scrape (retry succeeded)")
 	assert.Equal(t, "eni-retry123", eniID.Str())
+}
+
+func TestScrapeNonEUI64GIDWarnsOnce(t *testing.T) {
+	core, logs := observer.New(zap.WarnLevel)
+	cfg := createDefaultConfig().(*Config)
+	settings := receivertest.NewNopSettings(metadata.Type)
+	settings.Logger = zap.New(core)
+	s := newScraper(cfg, settings)
+	s.reader = &mockSysFsReader{
+		exists:  true,
+		devices: []string{"efa0"},
+		ports:   map[string][]string{"efa0": {"1"}},
+		counters: map[string]map[string]map[string]uint64{
+			"efa0": {"1": zeroCounters()},
+		},
+		gids: map[string]string{"efa0": "fe80:0000:0000:0000:f0bc:5003:0001:5de2"},
+	}
+	s.eniResolver = &mockENIResolver{enis: map[string]string{}}
+
+	for range 3 {
+		metrics, err := s.scrape(t.Context())
+		require.NoError(t, err)
+		require.GreaterOrEqual(t, metrics.ResourceMetrics().Len(), 1)
+	}
+	assert.Equal(t, 1, logs.FilterMessageSnippet("Failed to convert GID to MAC").Len())
 }
 
 func TestScrapeNoEfaDevices(t *testing.T) {
