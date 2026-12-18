@@ -14,5 +14,8 @@ var (
 )
 
 const (
-	MetricsStability = component.StabilityLevelBeta
+	LogsStability     = component.StabilityLevelDevelopment
+	TracesStability   = component.StabilityLevelDevelopment
+	ProfilesStability = component.StabilityLevelDevelopment
+	MetricsStability  = component.StabilityLevelBeta
 )

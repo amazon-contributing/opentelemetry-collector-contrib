@@ -23,7 +23,7 @@ const (
 	attrSourceDatapoint = "datapoint"
 )
 
-// attributeLimitProcessor enforces the aws backend attribute limit by removing
+// attributeLimitProcessor keeps each record within the configured attribute limit by removing
 // redundant attributes and dropping low-priority attributes
 // by tier when the total count exceeds the configured maximum.
 type attributeLimitProcessor struct {
@@ -34,6 +34,7 @@ type attributeLimitProcessor struct {
 	mu                           sync.Mutex
 	lastLogAt                    map[string]time.Time // rate-limiting: last log time per metric name
 	lastEviction                 time.Time
+	subjectField                 string
 }
 
 func newProcessor(cfg *Config, logger *zap.Logger) *attributeLimitProcessor {
@@ -48,6 +49,7 @@ func newProcessor(cfg *Config, logger *zap.Logger) *attributeLimitProcessor {
 		unconditionalRemovalPrefixes: cfg.UnconditionalRemovalPrefixes,
 		lastLogAt:                    make(map[string]time.Time),
 		lastEviction:                 time.Now(),
+		subjectField:                 "metric",
 	}
 }
 
@@ -101,7 +103,7 @@ var attrEntryPool = sync.Pool{
 // removeExcessByTier collects droppable attributes from datapoint, scope, and resource,
 // sorts by tier then alphabetically, and removes them until the excess count is satisfied.
 // Returns the number of attributes dropped and the min/max tier used.
-func removeExcessByTier(resourceAttrs, scopeAttrs, datapointAttrs pcommon.Map, excess int) (droppedCount, minTier, maxTier int) {
+func removeExcessByTier[L leafAttributes](resourceAttrs, scopeAttrs pcommon.Map, datapointAttrs L, excess int) (droppedCount, minTier, maxTier int) {
 	droppablePtr := attrEntryPool.Get().(*[]attrEntry)
 	droppable := (*droppablePtr)[:0]
 	defer func() {
@@ -128,13 +130,7 @@ func removeExcessByTier(resourceAttrs, scopeAttrs, datapointAttrs pcommon.Map, e
 	})
 
 	// Scan datapoint attributes (tier 10).
-	datapointAttrs.Range(func(key string, _ pcommon.Value) bool {
-		tier := classifyAttribute(key, attrSourceDatapoint)
-		if tier > 0 {
-			droppable = append(droppable, attrEntry{key: key, tier: tier, source: attrSourceDatapoint})
-		}
-		return true
-	})
+	droppable = datapointAttrs.appendDroppable(droppable)
 
 	// Sort by tier ascending, then alphabetically within tier.
 	slices.SortFunc(droppable, func(a, b attrEntry) int {
@@ -152,8 +148,6 @@ func removeExcessByTier(resourceAttrs, scopeAttrs, datapointAttrs pcommon.Map, e
 			break
 		}
 		switch entry.source {
-		case attrSourceDatapoint:
-			datapointAttrs.Remove(entry.key)
 		case attrSourceScope:
 			scopeAttrs.Remove(entry.key)
 		case attrSourceResource:
@@ -165,6 +159,7 @@ func removeExcessByTier(resourceAttrs, scopeAttrs, datapointAttrs pcommon.Map, e
 		}
 		maxT = entry.tier
 	}
+	datapointAttrs.removeEntries(droppable[:dropped])
 
 	return dropped, minT, maxT
 }
@@ -176,7 +171,7 @@ func (p *attributeLimitProcessor) logDropWarning(metricName string, droppedCount
 		return
 	}
 	p.logger.Warn("dropped attributes to meet limit",
-		zap.String("metric", metricName),
+		zap.String(p.subjectField, metricName),
 		zap.Int("dropped", droppedCount),
 		zap.Int("minTier", minTier),
 		zap.Int("maxTier", maxTier),
@@ -192,7 +187,7 @@ func (p *attributeLimitProcessor) logExhaustedError(metricName string, remaining
 		return
 	}
 	p.logger.Error("all tiers exhausted, force-pruned protected attributes to meet limit",
-		zap.String("metric", metricName),
+		zap.String(p.subjectField, metricName),
 		zap.Int("attributesBeforePrune", remaining),
 		zap.Int("forcePruned", forcePruned),
 		zap.Int("limit", p.config.MaxTotalAttributes),
@@ -222,8 +217,9 @@ func (p *attributeLimitProcessor) shouldLog(key string) bool {
 }
 
 // enforceLimit checks if the total attribute count exceeds the limit and runs
-// Phase 2 tier-based dropping if needed.
-func (p *attributeLimitProcessor) enforceLimit(resourceAttrs, scopeAttrs, datapointAttrs pcommon.Map, metricName string) {
+// Phase 2 tier-based dropping if needed. It is a function rather than a method
+// because methods cannot have type parameters.
+func enforceLimit[L leafAttributes](p *attributeLimitProcessor, resourceAttrs, scopeAttrs pcommon.Map, datapointAttrs L, metricName string) {
 	total := resourceAttrs.Len() + scopeAttrs.Len() + datapointAttrs.Len()
 	if total <= p.config.MaxTotalAttributes {
 		return
@@ -240,7 +236,7 @@ func (p *attributeLimitProcessor) enforceLimit(resourceAttrs, scopeAttrs, datapo
 	// attributes (including protected ones) to guarantee we never exceed the limit.
 	remaining := resourceAttrs.Len() + scopeAttrs.Len() + datapointAttrs.Len()
 	if remaining > p.config.MaxTotalAttributes {
-		forcePruned := p.forcePrune(resourceAttrs, scopeAttrs, datapointAttrs)
+		forcePruned := forcePrune(p, resourceAttrs, scopeAttrs, datapointAttrs)
 		p.logExhaustedError(metricName, remaining, forcePruned)
 	}
 }
@@ -248,8 +244,8 @@ func (p *attributeLimitProcessor) enforceLimit(resourceAttrs, scopeAttrs, datapo
 // forcePrune is a last-resort safety net that should never activate in practice.
 // By the time forcePrune is called, all tier-based dropping has been exhausted,
 // meaning every remaining attribute is protected. This function exists only to
-// guarantee the 150-attribute hard limit is never exceeded — if it runs, it means
-// the metric has 150+ protected attributes, which indicates a misconfiguration
+// guarantee the configured limit is never exceeded — if it runs, it means
+// the record has more protected attributes than the limit, which indicates a misconfiguration
 // (too many attributes marked as protected) rather than normal operation.
 //
 // The drop order here is intentionally the opposite of tier-based dropping.
@@ -261,7 +257,7 @@ func (p *attributeLimitProcessor) enforceLimit(resourceAttrs, scopeAttrs, datapo
 //
 // Within each map, keys are sorted alphabetically and removed from the end.
 // Returns the number of attributes force-pruned.
-func (p *attributeLimitProcessor) forcePrune(resourceAttrs, scopeAttrs, datapointAttrs pcommon.Map) int {
+func forcePrune[L leafAttributes](p *attributeLimitProcessor, resourceAttrs, scopeAttrs pcommon.Map, datapointAttrs L) int {
 	excess := resourceAttrs.Len() + scopeAttrs.Len() + datapointAttrs.Len() - p.config.MaxTotalAttributes
 	if excess <= 0 {
 		return 0
@@ -270,7 +266,7 @@ func (p *attributeLimitProcessor) forcePrune(resourceAttrs, scopeAttrs, datapoin
 	pruned := 0
 
 	// Prune datapoint attributes first (per-datapoint, least shared impact).
-	pruned += pruneFromMap(datapointAttrs, excess-pruned)
+	pruned += pruneFromDatapoint(datapointAttrs, excess-pruned)
 
 	// Then scope attributes.
 	if pruned < excess {
@@ -283,6 +279,23 @@ func (p *attributeLimitProcessor) forcePrune(resourceAttrs, scopeAttrs, datapoin
 	}
 
 	return pruned
+}
+
+func pruneFromDatapoint[L leafAttributes](datapointAttrs L, count int) int {
+	if count <= 0 || datapointAttrs.Len() == 0 {
+		return 0
+	}
+
+	keys := datapointAttrs.appendKeys(make([]string, 0, datapointAttrs.Len()))
+	slices.Sort(keys)
+
+	n := min(count, len(keys))
+	entries := make([]attrEntry, n)
+	for i := range entries {
+		entries[i] = attrEntry{key: keys[len(keys)-1-i], source: attrSourceDatapoint}
+	}
+	datapointAttrs.removeEntries(entries)
+	return n
 }
 
 // pruneFromMap removes up to `count` attributes from the map, sorted alphabetically
@@ -308,6 +321,60 @@ func pruneFromMap(attrs pcommon.Map, count int) int {
 	return removed
 }
 
+// leafAttributes is the set of attributes that belongs to one record. For logs,
+// traces and profiles, the datapoint attributes are the log record, span or
+// profile attributes. Profiles need their own implementation because their
+// attributes are dictionary-encoded.
+type leafAttributes interface {
+	Len() int
+	appendKeys(dst []string) []string
+	appendDroppable(dst []attrEntry) []attrEntry
+	// removeEntries removes one occurrence per entry whose source is
+	// attrSourceDatapoint; other entries are ignored.
+	removeEntries(entries []attrEntry)
+}
+
+type mapLeaf struct{ attrs pcommon.Map }
+
+func (l mapLeaf) Len() int { return l.attrs.Len() }
+
+func (l mapLeaf) appendKeys(dst []string) []string {
+	l.attrs.Range(func(key string, _ pcommon.Value) bool {
+		dst = append(dst, key)
+		return true
+	})
+	return dst
+}
+
+func (l mapLeaf) appendDroppable(dst []attrEntry) []attrEntry {
+	l.attrs.Range(func(key string, _ pcommon.Value) bool {
+		dst = appendDroppableDatapoint(dst, key)
+		return true
+	})
+	return dst
+}
+
+func (l mapLeaf) removeEntries(entries []attrEntry) {
+	for _, e := range entries {
+		if e.source == attrSourceDatapoint {
+			l.attrs.Remove(e.key)
+		}
+	}
+}
+
+func appendDroppableDatapoint(dst []attrEntry, key string) []attrEntry {
+	if tier := classifyAttribute(key, attrSourceDatapoint); tier > 0 {
+		dst = append(dst, attrEntry{key: key, tier: tier, source: attrSourceDatapoint})
+	}
+	return dst
+}
+
+// withinLimit is checked before enforceLimit so the common case does not pay
+// for the generic call.
+func (p *attributeLimitProcessor) withinLimit(resourceAttrs, scopeAttrs pcommon.Map, n int) bool {
+	return resourceAttrs.Len()+scopeAttrs.Len()+n <= p.config.MaxTotalAttributes
+}
+
 // processDatapoints is a generic helper that enforces the attribute limit on
 // all datapoints in a slice. It works with any datapoint type that exposes
 // Attributes() pcommon.Map.
@@ -322,8 +389,11 @@ func processDatapoints[DP interface{ Attributes() pcommon.Map }](
 	metricName string,
 ) {
 	for i := 0; i < datapoints.Len(); i++ {
-		dp := datapoints.At(i)
-		p.enforceLimit(resourceAttrs, scopeAttrs, dp.Attributes(), metricName)
+		dpAttrs := datapoints.At(i).Attributes()
+		if p.withinLimit(resourceAttrs, scopeAttrs, dpAttrs.Len()) {
+			continue
+		}
+		enforceLimit(p, resourceAttrs, scopeAttrs, mapLeaf{dpAttrs}, metricName)
 	}
 }
 

@@ -12,12 +12,14 @@ import (
 	"go.opentelemetry.io/collector/component/componenttest"
 	"go.opentelemetry.io/collector/confmap/confmaptest"
 	"go.opentelemetry.io/collector/consumer"
+	"go.opentelemetry.io/collector/consumer/consumertest"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/pmetric"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.opentelemetry.io/collector/processor"
 	"go.opentelemetry.io/collector/processor/processortest"
+	"go.opentelemetry.io/collector/processor/xprocessor"
 )
 
 var typ = component.MustNewType("awsattributelimit")
@@ -62,9 +64,30 @@ func TestComponentLifecycle(t *testing.T) {
 	}{
 
 		{
+			name: "logs",
+			createFn: func(ctx context.Context, set processor.Settings, cfg component.Config, next *contextCapturingConsumer) (component.Component, error) {
+				return factory.CreateLogs(ctx, set, cfg, next)
+			},
+		},
+
+		{
 			name: "metrics",
 			createFn: func(ctx context.Context, set processor.Settings, cfg component.Config, next *contextCapturingConsumer) (component.Component, error) {
 				return factory.CreateMetrics(ctx, set, cfg, next)
+			},
+		},
+
+		{
+			name: "traces",
+			createFn: func(ctx context.Context, set processor.Settings, cfg component.Config, next *contextCapturingConsumer) (component.Component, error) {
+				return factory.CreateTraces(ctx, set, cfg, next)
+			},
+		},
+
+		{
+			name: "profiles",
+			createFn: func(ctx context.Context, set processor.Settings, cfg component.Config, _ *contextCapturingConsumer) (component.Component, error) {
+				return factory.(xprocessor.Factory).CreateProfiles(ctx, set, cfg, consumertest.NewNop())
 			},
 		},
 	}
@@ -120,8 +143,10 @@ func TestComponentLifecycle(t *testing.T) {
 				}
 			})
 			require.NoError(t, err)
-			require.Same(t, ctx, next.capturedCtx)
-			require.Equal(t, "test-value", next.capturedCtx.Value(ccpKey{}))
+			if tt.name != "profiles" {
+				require.Same(t, ctx, next.capturedCtx)
+				require.Equal(t, "test-value", next.capturedCtx.Value(ccpKey{}))
+			}
 			err = c.Shutdown(context.Background())
 			require.NoError(t, err)
 		})
