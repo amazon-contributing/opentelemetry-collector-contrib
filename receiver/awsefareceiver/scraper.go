@@ -184,8 +184,9 @@ func (s *efaScraper) readAllDevices() ([]efaDevice, error) {
 
 // resolveENI resolves the ENI ID for a device via GID → MAC → IMDS lookup.
 // Successful results are cached permanently since ENI-to-device mappings don't
-// change at runtime. Failures are not cached so transient IMDS issues are
-// retried on the next scrape.
+// change at runtime. A GID that is not EUI-64 never will be, so that failure
+// is cached too and logged once. GID read and IMDS failures are not cached so
+// transient issues are retried on the next scrape.
 func (s *efaScraper) resolveENI(deviceName string) string {
 	if eniID, ok := s.eniCache[deviceName]; ok {
 		return eniID
@@ -202,6 +203,7 @@ func (s *efaScraper) resolveENI(deviceName string) string {
 	if err != nil {
 		s.logger.Warn("Failed to convert GID to MAC for EFA device, emitting metrics without eni_id",
 			zap.String("device", deviceName), zap.String("gid", gid), zap.Error(err))
+		s.eniCache[deviceName] = ""
 		return ""
 	}
 
